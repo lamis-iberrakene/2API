@@ -7,7 +7,17 @@ from fastapi import Response
 app = FastAPI(
     title="Library API",
     description="API REST pour gérer une bibliothèque de livres",
-    version="1.0.0"
+    version="1.0.0",
+    contact={
+        "name": "Lamis",
+        "email": "lamis@example.com",
+        "phone": "+1234567890",
+        "url": "https://example.com/"
+    },
+    license_info={
+        "name": "MIT License",
+        "url": "https://opensource.org/licenses/MIT"
+    }
 )
 
 # Modèle Pydantic 
@@ -54,7 +64,8 @@ def read_root():
 from fastapi import Query
 
 # GET /books - liste, filtrage par auteur et recherche dans le titre
-@app.get("/books", response_model=List[Book], tags=["Books"])
+@app.get("/books", response_model=List[Book], tags=["Books"],summary="Récupérer la liste des livres avec options de filtrage et de tri",description="Cette route permet de récupérer la liste des livres avec des options de filtrage par auteur, de recherche dans le titre, de tri et de pagination.\n\n- **author**: Filtrer les livres par nom d'auteur (partiel ou complet).\n- **search**: Rechercher des livres dont le titre contient une chaîne de caractères spécifique.\n- **sort**: Trier les résultats par un champ spécifique (title, author, year).\n- **order**: Définir l'ordre de tri (ascendant ou descendant).\n- **page**: Numéro de page pour la pagination (par défaut 1).\n- **limit**: Nombre d'éléments par page pour la pagination (par défaut 10).",responses={200: {"description": "Liste des livres récupérée avec succès"},400: {"description": "Requête invalide"}})
+
 def get_books(
     author: Optional[str] = Query(None, description="Filtrer par auteur"),
     search: Optional[str] = Query(None, description="Recherche dans le titre"),
@@ -100,7 +111,7 @@ def get_book(book_id: int):
 
 
 # POST /books
-@app.post("/books", response_model=Book, status_code=status.HTTP_201_CREATED, tags=["Books"])
+@app.post("/books", response_model=Book, status_code=status.HTTP_201_CREATED, tags=["Books"],summary="Ajouter un nouveau livre",description="Cette route permet d'ajouter un nouveau livre à la bibliothèque. Le corps de la requête doit contenir les informations du livre au format JSON, y compris le titre, l'auteur, l'année de publication, le genre et l'ISBN. L'ID du livre est auto-généré et renvoyé dans la réponse avec un code de statut 201 Created.",responses={201: {"description": "Livre créé avec succès"},400: {"description": "Requête invalide"}})
 def create_book(book: Book ,response: Response):
     global next_id  
     book.id = next_id
@@ -113,7 +124,7 @@ def create_book(book: Book ,response: Response):
 
 # PUT /books/{book_id}
 
-@app.put("/books/{book_id}", response_model=Book, tags=["Books"])
+@app.put("/books/{book_id}", response_model=Book, tags=["Books"],summary="Remplacer un livre existant",description="Cette route permet de remplacer un livre existant par un nouveau. Le corps de la requête doit contenir les informations complètes du livre au format JSON. L'ID du livre est conservé.",responses={200: {"description": "Livre remplacé avec succès"},404: {"description": "Livre non trouvé"}})
 def replace_book(book_id: int, book_update: Book):
     for book in books_db:
         if book["id"] == book_id:
@@ -127,7 +138,7 @@ def replace_book(book_id: int, book_update: Book):
 
 
 # PATCH /books/{book_id}
-@app.patch("/books/{book_id}", response_model=Book, tags=["Books"])
+@app.patch("/books/{book_id}", response_model=Book, tags=["Books"],summary="Mettre à jour un livre existant",description="Cette route permet de mettre à jour un livre existant. Le corps de la requête doit contenir les informations du livre au format JSON. Seuls les champs fournis seront mis à jour.",responses={200: {"description": "Livre mis à jour avec succès"},404: {"description": "Livre non trouvé"}} )
 def update_book(book_id: int, book_update: Book):   
     for book in books_db:
         if book["id"] == book_id:
@@ -139,7 +150,7 @@ def update_book(book_id: int, book_update: Book):
 
 
 # DELETE /books/{book_id}
-@app.delete("/books/{book_id}", status_code=204, tags=["Books"])
+@app.delete("/books/{book_id}", status_code=204, tags=["Books"],summary="Supprimer un livre",description="Cette route permet de supprimer un livre de la bibliothèque en utilisant son ID. Si le livre est trouvé et supprimé avec succès, la route renvoie un code de statut 204 No Content. Si le livre n'est pas trouvé, elle renvoie un code de statut 404 Not Found.",responses={204: {"description": "Livre supprimé avec succès"},404: {"description": "Livre non trouvé"}})
 def delete_book(book_id: int):
     for index, book in enumerate(books_db):
         if book["id"] == book_id:
