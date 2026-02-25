@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from fastapi import Query  
+from fastapi import Response
 
 app = FastAPI(
     title="Library API",
@@ -9,14 +10,14 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Modèle Pydantic pour la validation
+# Modèle Pydantic 
 class Book(BaseModel):
     id: Optional[int] = Field(None, description="ID unique (auto-généré)")
     title: str = Field(..., min_length=3, max_length=200, description="Titre du livre")
     author: str = Field(..., min_length=2, max_length=100, description="Auteur du livre")
     year: Optional[int] = Field(None, ge=1000, le=2100, description="Année de publication")
     genre: Optional[str] = Field(None, max_length=50, description="Genre littéraire")
-    isbn: Optional[str] = Field(None, max_length=17, description="Code ISBN-13")
+    isbn: Optional[str] = Field(None, pattern=r"^\d{13}$", description=" ISBN-13")
     
     class Config:
         json_schema_extra = {
@@ -100,11 +101,12 @@ def get_book(book_id: int):
 
 # POST /books
 @app.post("/books", response_model=Book, status_code=status.HTTP_201_CREATED, tags=["Books"])
-def create_book(book: Book):
+def create_book(book: Book ,response: Response):
     global next_id  
     book.id = next_id
     next_id += 1
     books_db.append(book.dict()) 
+    response.headers["Location"] = f"/books/{book.id}"
     return book
 
 
