@@ -1,8 +1,11 @@
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 from typing import List, Optional
-from fastapi import Query  
+from fastapi import Query ,Depends
+from auth import (authenticate_user, create_access_token, create_refresh_token, get_current_active_user,require_role,ACCESS_TOKEN_EXPIRE_MINUTES)
 from fastapi import Response
+from datetime import timedelta
+from fastapi.security import OAuth2PasswordBearer
 
 app = FastAPI(
     title="Library API",
@@ -57,7 +60,11 @@ def read_root():
     }
 
 # À vous de jouer ! Implémentez les routes suivantes :
-# GET /books
+# Route me
+
+@app.get("/auth/me", tags=["Auth"])
+def get_me(current_user = Depends(get_current_active_user)):
+    return current_user
 
 
 # GET /books - liste tous les livres, avec filtrage par auteur
@@ -72,7 +79,8 @@ def get_books(
     sort: Optional[str] = Query(None, description="Champ de tri (title, author, year)"),
     order: str = Query("asc", description="Ordre de tri: asc ou desc"),
     page: int = Query(1, ge=1, description="Numéro de page"),
-    limit: int = Query(10, ge=1, description="Nombre d'éléments par page")
+    limit: int = Query(10, ge=1, description="Nombre d'éléments par page"),
+    current_user = Depends(get_current_active_user)
 ):
     results = books_db
 
@@ -102,7 +110,7 @@ def get_books(
 
 # GET /books/{book_id}
 @app.get("/books/{book_id}", response_model=Book, tags=["Books"])
-def get_book(book_id: int):
+def get_book(book_id: int ,current_user = Depends(get_current_active_user)):
     for book in books_db:
         if book["id"] == book_id:
             return book
@@ -112,7 +120,7 @@ def get_book(book_id: int):
 
 # POST /books
 @app.post("/books", response_model=Book, status_code=status.HTTP_201_CREATED, tags=["Books"],summary="Ajouter un nouveau livre",description="Cette route permet d'ajouter un nouveau livre à la bibliothèque. Le corps de la requête doit contenir les informations du livre au format JSON, y compris le titre, l'auteur, l'année de publication, le genre et l'ISBN. L'ID du livre est auto-généré et renvoyé dans la réponse avec un code de statut 201 Created.",responses={201: {"description": "Livre créé avec succès"},400: {"description": "Requête invalide"}})
-def create_book(book: Book ,response: Response):
+def create_book(book: Book ,response: Response, current_user = Depends(get_current_active_user)):
     global next_id  
     book.id = next_id
     next_id += 1
@@ -125,7 +133,7 @@ def create_book(book: Book ,response: Response):
 # PUT /books/{book_id}
 
 @app.put("/books/{book_id}", response_model=Book, tags=["Books"],summary="Remplacer un livre existant",description="Cette route permet de remplacer un livre existant par un nouveau. Le corps de la requête doit contenir les informations complètes du livre au format JSON. L'ID du livre est conservé.",responses={200: {"description": "Livre remplacé avec succès"},404: {"description": "Livre non trouvé"}})
-def replace_book(book_id: int, book_update: Book):
+def replace_book(book_id: int, book_update: Book, current_user = Depends(get_current_active_user)):
     for book in books_db:
         if book["id"] == book_id:
             
@@ -139,7 +147,7 @@ def replace_book(book_id: int, book_update: Book):
 
 # PATCH /books/{book_id}
 @app.patch("/books/{book_id}", response_model=Book, tags=["Books"],summary="Mettre à jour un livre existant",description="Cette route permet de mettre à jour un livre existant. Le corps de la requête doit contenir les informations du livre au format JSON. Seuls les champs fournis seront mis à jour.",responses={200: {"description": "Livre mis à jour avec succès"},404: {"description": "Livre non trouvé"}} )
-def update_book(book_id: int, book_update: Book):   
+def update_book(book_id: int, book_update: Book, current_user = Depends(get_current_active_user)):   
     for book in books_db:
         if book["id"] == book_id:
             updated_b= book_update.dict(exclude_unset=True) 
@@ -151,8 +159,44 @@ def update_book(book_id: int, book_update: Book):
 
 # DELETE /books/{book_id}
 @app.delete("/books/{book_id}", status_code=204, tags=["Books"],summary="Supprimer un livre",description="Cette route permet de supprimer un livre de la bibliothèque en utilisant son ID. Si le livre est trouvé et supprimé avec succès, la route renvoie un code de statut 204 No Content. Si le livre n'est pas trouvé, elle renvoie un code de statut 404 Not Found.",responses={204: {"description": "Livre supprimé avec succès"},404: {"description": "Livre non trouvé"}})
-def delete_book(book_id: int):
+def delete_book(book_id: int, current_user = Depends(require_role("admin"))):
     for index, book in enumerate(books_db):
         if book["id"] == book_id:
             books_db.pop(index) 
             return  
+        
+
+from fastapi.security import OAuth2PasswordRequestForm
+
+@app.post("/auth/login", tags=["Auth"])
+def login(form_data: OAuth2PasswordRequestForm = Depends()):
+    
+    user = authenticate_user(form_data.username, form_data.password)
+    
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+
+    access_token = create_access_token(
+        data={
+            "sub": user.username,
+            "user_id": user.id,
+            "role": user.role
+        },
+        expires_delta=access_token_expires,
+    )
+
+    refresh_token = create_refresh_token(
+        data={
+            "sub": user.username,
+            "user_id": user.id,
+            "role": user.role
+        }
+    )
+
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+    }
