@@ -3,9 +3,14 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 from fastapi import Query ,Depends
 from auth import (authenticate_user, create_access_token, create_refresh_token, get_current_active_user,require_role,ACCESS_TOKEN_EXPIRE_MINUTES)
-from fastapi import Response
+from fastapi import Response, HTTPException, Request
 from datetime import timedelta
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import redis
+import json
+import typing 
+from typing import Optional
+import datetime 
 
 app = FastAPI(
     title="Library API",
@@ -22,6 +27,36 @@ app = FastAPI(
         "url": "https://opensource.org/licenses/MIT"
     }
 )
+
+async def rate_limit(request: Request):
+    """Middleware rate limiting : 100 req/min par IP"""
+    client_ip = request.client.host
+    key = f"ratelimit:{client_ip}"
+    
+    # Incrémenter le compteur
+    current = redis_client.incr(key)
+    
+    # Si c'est la première requête, définir l'expiration (1 minute)
+    if current == 1:
+        redis_client.expire(key, 60)
+    
+    # Vérifier le quota
+    if current > 100:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Max 100 requests per minute."
+        )
+    
+    # Ajouter header avec quota restant
+    remaining = 100 - current
+    return {"X-RateLimit-Remaining": remaining}
+
+# Appliquer à toutes les routes
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    await rate_limit(request)
+    response = await call_next(request)
+    return response
 
 # Modèle Pydantic 
 class Book(BaseModel):
@@ -43,6 +78,10 @@ class Book(BaseModel):
             }
         }
 
+class PaginatedResponse(BaseModel):
+    data: List[Book]
+    pagination: dict = Field(..., description="Pagination details")
+
 # Base de données simulée (en mémoire)
 books_db: List[dict] = []
 next_id = 1
@@ -60,62 +99,95 @@ def read_root():
     }
 
 # À vous de jouer ! Implémentez les routes suivantes :
-# Route me
+redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True,socket_connect_timeout=5)
 
-@app.get("/auth/me", tags=["Auth"])
-def get_me(current_user = Depends(get_current_active_user)):
-    return current_user
+try:
+    redis_client.ping()
+    print("Connexion à Redis réussie")
+except redis.ConnectionError:
+    print("Impossible de se connecter à Redis")
 
 
 # GET /books - liste tous les livres, avec filtrage par auteur
 from fastapi import Query
 
 # GET /books - liste, filtrage par auteur et recherche dans le titre
-@app.get("/books", response_model=List[Book], tags=["Books"],summary="Récupérer la liste des livres avec options de filtrage et de tri",description="Cette route permet de récupérer la liste des livres avec des options de filtrage par auteur, de recherche dans le titre, de tri et de pagination.\n\n- **author**: Filtrer les livres par nom d'auteur (partiel ou complet).\n- **search**: Rechercher des livres dont le titre contient une chaîne de caractères spécifique.\n- **sort**: Trier les résultats par un champ spécifique (title, author, year).\n- **order**: Définir l'ordre de tri (ascendant ou descendant).\n- **page**: Numéro de page pour la pagination (par défaut 1).\n- **limit**: Nombre d'éléments par page pour la pagination (par défaut 10).",responses={200: {"description": "Liste des livres récupérée avec succès"},400: {"description": "Requête invalide"}})
-
-def get_books(
-    author: Optional[str] = Query(None, description="Filtrer par auteur"),
-    search: Optional[str] = Query(None, description="Recherche dans le titre"),
-    sort: Optional[str] = Query(None, description="Champ de tri (title, author, year)"),
-    order: str = Query("asc", description="Ordre de tri: asc ou desc"),
-    page: int = Query(1, ge=1, description="Numéro de page"),
-    limit: int = Query(10, ge=1, description="Nombre d'éléments par page"),
-    current_user = Depends(get_current_active_user)
+@app.get("/books", response_model=PaginatedResponse)
+async def list_books(
+    page: int = 1,
+    limit: int = 20,
+    author: Optional[str] = None
 ):
-    results = books_db
-
-    # Filtrage par auteur
+    # Clé de cache incluant les paramètres de requête
+    cache_key = f"books:page:{page}:limit:{limit}:author:{author or 'all'}"
+    
+    # Vérifier cache
+    cached = redis_client.get(cache_key)
+    if cached:
+        print("✅ CACHE HIT - Books list")
+        return json.loads(cached)
+    
+    print("❌ CACHE MISS - Query DB")
+    
+    # Requête DB + filtrage + pagination
+    filtered_books = books_db
     if author:
-        results = [book for book in results if author.lower() in book["author"].lower()]
-
-    # Recherche dans le titre
-    if search:
-        results = [book for book in results if search.lower() in book["title"].lower()]
-
-    # Tri
-    if sort:
-        reverse = order.lower() == "desc"
-        try:
-            results = sorted(results, key=lambda x: x.get(sort), reverse=reverse)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Champ de tri invalide")
-
-    # Pagination
-    start = (page - 1) * limit
-    end = start + limit
-    paginated_results = results[start:end]
-
-    return paginated_results
+        filtered_books = [b for b in filtered_books if author.lower() in b["author"].lower()]
+    
+    total = len(filtered_books)
+    offset = (page - 1) * limit
+    paginated = filtered_books[offset:offset + limit]
+    
+    response = {
+        "data": paginated,
+        "pagination": {
+            "page": page,
+            "limit": limit,
+            "total": total,
+            "pages": (total + limit - 1) // limit
+        }
+    }
+    
+    # Mettre en cache (TTL court : 1 minute pour listings)
+    redis_client.setex(
+        cache_key,
+        timedelta(minutes=1),
+        json.dumps(response)
+    )
+    
+    return response
 
 
 # GET /books/{book_id}
-@app.get("/books/{book_id}", response_model=Book, tags=["Books"])
-def get_book(book_id: int ,current_user = Depends(get_current_active_user)):
-    for book in books_db:
-        if book["id"] == book_id:
-            return book
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-
+@app.get("/books/{book_id}", response_model=Book)
+async def get_book(book_id: int):
+    cache_key = f"book:{book_id}"
+    
+    # 1. Vérifier le cache
+    cached = redis_client.get(cache_key)
+    if cached:
+        print(f"✅ CACHE HIT - Book {book_id}")
+        return json.loads(cached)
+    
+    # 2. Cache MISS : requête DB
+    print(f"❌ CACHE MISS - Query DB for book {book_id}")
+    book = None
+    for b in books_db:
+        if b["id"] == book_id:
+            book = b
+            break
+    
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found")
+    
+    # 3. Mettre en cache (expire dans 5 minutes)
+    redis_client.setex(
+        cache_key,
+        timedelta(minutes=5),
+        json.dumps(book)
+    )
+    
+    return book
 
 
 # POST /books
@@ -132,16 +204,22 @@ def create_book(book: Book ,response: Response, current_user = Depends(get_curre
 
 # PUT /books/{book_id}
 
-@app.put("/books/{book_id}", response_model=Book, tags=["Books"],summary="Remplacer un livre existant",description="Cette route permet de remplacer un livre existant par un nouveau. Le corps de la requête doit contenir les informations complètes du livre au format JSON. L'ID du livre est conservé.",responses={200: {"description": "Livre remplacé avec succès"},404: {"description": "Livre non trouvé"}})
-def replace_book(book_id: int, book_update: Book, current_user = Depends(get_current_active_user)):
-    for book in books_db:
+@app.put("/books/{book_id}", response_model=Book)
+async def update_book(book_id: int, book_update: Book):
+    # 1. Mettre à jour en DB
+    for i, book in enumerate(books_db):
         if book["id"] == book_id:
-            
             book_update.id = book_id
-            book.clear()          
-            book.update(book_update.dict()) 
+            books_db[i] = book_update.dict()
+            
+            # 2. INVALIDER LE CACHE
+            cache_key = f"book:{book_id}"
+            redis_client.delete(cache_key)
+            print(f"🗑️ Cache invalidé pour book {book_id}")
+            
             return book_update
-    raise HTTPException(status_code=404)
+    
+    raise HTTPException(status_code=404, detail="Book not found")
 
 
 
@@ -158,16 +236,26 @@ def update_book(book_id: int, book_update: Book, current_user = Depends(get_curr
 
 
 # DELETE /books/{book_id}
-@app.delete("/books/{book_id}", status_code=204, tags=["Books"],summary="Supprimer un livre",description="Cette route permet de supprimer un livre de la bibliothèque en utilisant son ID. Si le livre est trouvé et supprimé avec succès, la route renvoie un code de statut 204 No Content. Si le livre n'est pas trouvé, elle renvoie un code de statut 404 Not Found.",responses={204: {"description": "Livre supprimé avec succès"},404: {"description": "Livre non trouvé"}})
-def delete_book(book_id: int, current_user = Depends(require_role("admin"))):
-    for index, book in enumerate(books_db):
+@app.delete("/books/{book_id}", status_code=204)
+async def delete_book(book_id: int):
+    for i, book in enumerate(books_db):
         if book["id"] == book_id:
-            books_db.pop(index) 
-            return  
-        
+            books_db.pop(i)
+            
+            # Invalider le cache
+            cache_key = f"book:{book_id}"
+            redis_client.delete(cache_key)
+            
+            return
+    
+    raise HTTPException(status_code=404, detail="Book not found")
 
-from fastapi.security import OAuth2PasswordRequestForm
 
+# authentification
+
+@app.get("/auth/me", tags=["Auth"])
+def get_me(current_user = Depends(get_current_active_user)):
+    return current_user
 @app.post("/auth/login", tags=["Auth"])
 def login(form_data: OAuth2PasswordRequestForm = Depends()):
     
